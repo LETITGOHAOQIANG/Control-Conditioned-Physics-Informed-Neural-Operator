@@ -1,0 +1,64 @@
+# ---------------------------------------------------------------------------
+# Step 6 - well-control optimisation with the trained Conditional PINO,
+# beyond the training horizon (steps T+1 .. T+horizon_steps).
+# Copied to runs/<working_dir>/config/optimization.yaml on the first call
+# (later edits: edit that copy, or use the command-line overrides).
+#
+#   max   J(u) = cumulative oil of the horizon            (objective: oil)
+#              | NPV of the horizon                         (objective: npv)
+#   u   = injector water rates + producer BHPs, piecewise constant over n_periods
+#   s.t. field water cut          <= wct_max              every step of the horizon
+#        total injection target   <= inj_total_max_m3d    (projection, always met)
+#        mean reservoir pressure  >= p_avg(T) - p_avg_drop_max_bar   every step (p_avg(T) of the
+#                                    same simulator: PINO in the optimisation, tNavigator in the check)
+#        injector BHP             <= inj_bhp_max_bar of simulation.yaml (rate -> BHP switch,
+#                                    in tNavigator and in the PINO well head)
+#        bounds = ranges of the training controls (dataset.yaml)
+# ---------------------------------------------------------------------------
+
+run: F800_w01                # trained PINO (runs/<wd>/pino/<run>/best.pt), must have step.time_input: false
+case: null                   # dataset case number (test split); null = the test case whose
+select_wct: 0.6              #   tNavigator field water cut at step T is closest to select_wct
+
+horizon_steps: 10            # optimised report steps after step T (10 x 90 d = 900 d)
+n_periods: 2                 # control periods of horizon_steps / n_periods steps -> 13 x 2 = 26 variables
+
+bounds:                      # = training ranges, so the operator stays in distribution
+  inj_rate_m3d: [100.0, 500.0]
+  prod_bhp_bar: [100.0, 200.0]
+
+objective: oil               # oil | npv
+economics:                   # objective: npv
+  oil_price: 500.0           # $/m3
+  water_cost: 30.0           # $/m3 produced water (treatment)
+  inj_cost: 10.0             # $/m3 injected water
+  discount: 0.10             # 1/yr
+
+constraints:
+  wct_max: 0.90              # field water cut WWPR / (WOPR + WWPR), every step of the horizon
+  inj_total_max_m3d: 1200.0  # total injection target (water supply); null = off
+  p_avg_drop_max_bar: 10.0   # pore-volume weighted mean pressure may drop at most this below p_avg(step T); null = off
+
+baselines:                   # compared with the optimum (PINO and tNavigator)
+  hold: true                 # controls of step T kept (status quo)
+  greedy: true               # max drawdown: all producers at the lower BHP bound,
+                             # injection cap split evenly (ignores the water cut)
+
+pso:
+  n_particles: 40
+  iters: 60                  # 40 x 61 = 2440 PINO evaluations per seed
+  w: [0.9, 0.4]              # inertia, linear decrease
+  c1: 1.5
+  c2: 1.5
+  vmax: 0.2                  # velocity limit (variables scaled to [0, 1])
+ga:                          # real-coded GA: binary tournament, SBX, polynomial mutation, (mu + lambda)
+  pop: 40
+  gens: 60                   # same number of evaluations as the PSO
+  pc: 0.9
+  eta_c: 15.0
+  eta_m: 20.0
+  pm: null                   # null = 1 / n_variables
+
+seeds: [0, 1, 2]
+seed_with_baseline: true     # the baselines (hold, greedy) are initial particles / individuals
+eval_batch: 40               # PINO rollouts per GPU batch
